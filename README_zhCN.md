@@ -44,3 +44,4 @@
 | 参数 | 说明 | 默认值 |
 | --- | --- | --- |
 | `-MAX_ROUTINES <数量>` | 设置同时进行的导出请求数量（整数） | 2 |
+| `-FORMAT <格式>` | 设置导出格式（字符串，不分大小写）。可选：`plain_text`（别名 `txt`）、`bibtex`（别名 `bib`）、`endnote`（别名 `ciw`）、`ris` | `plain_text` |

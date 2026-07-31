@@ -14,13 +14,45 @@ import (
 	"regexp"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
-func SendRequestWOS(parentQid string, start int, end int, sid string) (string, bool) {
-	url := "https://www.webofscience.com/api/wosnx/indic/export/saveToFile"
+// exportFormat 描述一種匯出格式對應的 WoS API 端點與參數。
+type exportFormat struct {
+	url     string
+	action  string
+	fileOpt string
+	ext     string
+}
+
+var exportFormats = map[string]exportFormat{
+	"plain_text": {url: "https://www.webofscience.com/api/wosnx/indic/export/saveToFile", action: "saveToFieldTagged", fileOpt: "othersoftware", ext: "txt"},
+	"bibtex":     {url: "https://www.webofscience.com/api/wosnx/indic/export/saveToFile", action: "saveToBibtex", fileOpt: "othersoftware", ext: "bib"},
+	"endnote":    {url: "https://www.webofscience.com/api/wosnx/indic/endnote/saveToEndnote", action: "saveToRef", fileOpt: "othersoftware", ext: "ciw"},
+	"ris":        {url: "https://www.webofscience.com/api/wosnx/indic/export/saveToFile", action: "saveToRIS", fileOpt: "othersoftware", ext: "ris"},
+}
+
+var formatAliases = map[string]string{
+	"plain_text": "plain_text", "txt": "plain_text",
+	"bibtex": "bibtex", "bib": "bibtex",
+	"endnote": "endnote", "ciw": "endnote",
+	"ris": "ris",
+}
+
+// resolveExportFormat 把使用者輸入的 -FORMAT 值（含別名、不分大小寫）轉成對應的 exportFormat。
+func resolveExportFormat(raw string) (exportFormat, error) {
+	canonical, ok := formatAliases[strings.ToLower(raw)]
+	if !ok {
+		return exportFormat{}, fmt.Errorf("不合法的 -FORMAT 參數：%s（可用選項：plain_text/txt, bibtex/bib, endnote/ciw, ris）", raw)
+	}
+	return exportFormats[canonical], nil
+}
+
+func SendRequestWOS(parentQid string, start int, end int, sid string, format exportFormat) (string, bool) {
+	url := format.url
 	payload := map[string]interface{}{
 		"parentQid":            parentQid,
 		"sortBy":               "relevance",
@@ -29,8 +61,8 @@ func SendRequestWOS(parentQid string, start int, end int, sid string) (string, b
 		"product":              "UA",
 		"colName":              "WOS",
 		"displayUsageInfo":     "true",
-		"fileOpt":              "othersoftware",
-		"action":               "saveToFieldTagged",
+		"fileOpt":              format.fileOpt,
+		"action":               format.action,
 		"markFrom":             strconv.Itoa(start),
 		"markTo":               strconv.Itoa(end),
 		"view":                 "summary",
@@ -71,7 +103,7 @@ func SendRequestWOS(parentQid string, start int, end int, sid string) (string, b
 	if resp.StatusCode == http.StatusGatewayTimeout {
 		fmt.Println("Received 504 Timeout, retrying...")
 		time.Sleep(2 * time.Second)
-		return SendRequestWOS(parentQid, start, end, sid)
+		return SendRequestWOS(parentQid, start, end, sid, format)
 	}
 
 	body, err := io.ReadAll(resp.Body)
@@ -100,7 +132,7 @@ func SendRequestWOS(parentQid string, start int, end int, sid string) (string, b
 	return string(body), true
 }
 
-func SaveDataAsFile(data string, start int, end int, parentQid string) {
+func SaveDataAsFile(data string, start int, end int, parentQid string, ext string) {
 	if data != "" {
 		dirPath := "./" + parentQid
 		if _, err := os.Stat(dirPath); os.IsNotExist(err) {
@@ -110,7 +142,7 @@ func SaveDataAsFile(data string, start int, end int, parentQid string) {
 				return
 			}
 		}
-		filePath := fmt.Sprintf("%s/%06d_%06d.txt", dirPath, start, end)
+		filePath := fmt.Sprintf("%s/%06d_%06d.%s", dirPath, start, end, ext)
 		err := os.WriteFile(filePath, []byte(data), 0644)
 		if err != nil {
 			fmt.Println("Error saving file: ", err)
@@ -184,7 +216,7 @@ func GetSID() string {
 }
 
 // runExport 執行一次完整的匯出工作（依需要分批、並發下載），回傳是否至少有一批成功。
-func runExport(parentQid string, mark int, maxGoroutines int) bool {
+func runExport(parentQid string, mark int, maxGoroutines int, format exportFormat) bool {
 	sid := GetSID()
 
 	var wg sync.WaitGroup
@@ -196,9 +228,9 @@ func runExport(parentQid string, mark int, maxGoroutines int) bool {
 		guard <- struct{}{}
 		go func() {
 			defer wg.Done()
-			data, ok := SendRequestWOS(parentQid, 1, mark, sid)
+			data, ok := SendRequestWOS(parentQid, 1, mark, sid, format)
 			if ok {
-				SaveDataAsFile(data, 1, mark, parentQid)
+				SaveDataAsFile(data, 1, mark, parentQid, format.ext)
 				atomic.AddInt32(&successCount, 1)
 			}
 			<-guard
@@ -214,16 +246,16 @@ func runExport(parentQid string, mark int, maxGoroutines int) bool {
 			guard <- struct{}{}
 			go func(s, e int) {
 				defer wg.Done()
-				filePath := fmt.Sprintf("%s/%06d_%06d.txt", parentQid, s, e)
+				filePath := fmt.Sprintf("%s/%06d_%06d.%s", parentQid, s, e, format.ext)
 				if fileExists(filePath) && fileSize(filePath) > 2000 {
 					fmt.Println("Skipping file:", filePath)
 					atomic.AddInt32(&successCount, 1)
 					<-guard
 					return
 				}
-				data, ok := SendRequestWOS(parentQid, s, e, sid)
+				data, ok := SendRequestWOS(parentQid, s, e, sid, format)
 				if ok {
-					SaveDataAsFile(data, s, e, parentQid)
+					SaveDataAsFile(data, s, e, parentQid, format.ext)
 					atomic.AddInt32(&successCount, 1)
 				}
 				<-guard
@@ -265,7 +297,17 @@ func main() {
 	flag.StringVar(qidFlag, "qid", "", "alias for -QID")
 	nFlag := flag.Int("N", 0, "Export quantity (headless mode)")
 	flag.IntVar(nFlag, "n", 0, "alias for -N")
+
+	// 標準參數為 -FORMAT；-format 為別名，皆為可選參數，預設 plain_text。
+	formatFlag := flag.String("FORMAT", "plain_text", "export format: plain_text/txt, bibtex/bib, endnote/ciw, ris")
+	flag.StringVar(formatFlag, "format", "plain_text", "alias for -FORMAT")
 	flag.Parse()
+
+	format, err := resolveExportFormat(*formatFlag)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "錯誤：", err)
+		os.Exit(1)
+	}
 
 	// 判斷使用者是否「有帶」-QID/-qid 或 -N/-n（區分沒給 vs 給了預設值）
 	qidProvided, nProvided := false, false
@@ -286,7 +328,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "用法： ./WebOfScienceResultsExport.exe -QID <QID> -N <數量>")
 			os.Exit(1)
 		}
-		if !runExport(*qidFlag, *nFlag, *maxG) {
+		if !runExport(*qidFlag, *nFlag, *maxG, format) {
 			os.Exit(1)
 		}
 		return
@@ -305,7 +347,7 @@ func main() {
 		fmt.Print("Export quantity: ")
 		fmt.Scanln(&mark)
 
-		runExport(parentQid, mark, *maxG)
+		runExport(parentQid, mark, *maxG, format)
 
 		for {
 			fmt.Println("Press Enter to restart or type 'exit' to quit.")

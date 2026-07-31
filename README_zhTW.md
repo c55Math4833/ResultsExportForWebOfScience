@@ -44,3 +44,4 @@
 | 參數 | 說明 | 預設值 |
 | --- | --- | --- |
 | `-MAX_ROUTINES <數量>` | 設定同時進行的匯出請求數量（整數） | 2 |
+| `-FORMAT <格式>` | 設定匯出格式（字串，不分大小寫）。可選：`plain_text`（別名 `txt`）、`bibtex`（別名 `bib`）、`endnote`（別名 `ciw`）、`ris` | `plain_text` |

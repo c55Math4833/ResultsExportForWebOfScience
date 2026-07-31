@@ -44,3 +44,4 @@ These parameters are optional and can be combined with either interactive or hea
 | Parameter | Description | Default |
 | --- | --- | --- |
 | `-MAX_ROUTINES <number>` | Maximum number of concurrent export requests (integer) | 2 |
+| `-FORMAT <format>` | Export format (string). One of: `plain_text` (alias `txt`), `bibtex` (alias `bib`), `endnote` (alias `ciw`), `ris`. Case-insensitive | `plain_text` |
