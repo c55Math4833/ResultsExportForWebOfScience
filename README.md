@@ -6,9 +6,9 @@ A tool written in Go for exporting Web of Science search results to plain text d
 ## Requirements
 
 1. Access to Web of Science's online environment legally.
-2. This code (requires a Go language environment) or the packaged program file (no need for a particular environment setup).
+2. Packaged program file (no need for a particular environment setup) or this code (requires a Go language environment).
 
-## Instructions
+## Interactive mode
 
 1. Complete the search on the Web of Science search page.
 2. Run code `WebOfScienceResultsExport.go` or the packaged program.
@@ -22,3 +22,25 @@ A tool written in Go for exporting Web of Science search results to plain text d
     > Note: Due to the limitations of the Web of Science web page itself, when exporting more than 100,000 documents, documents exceeding 100,000 cannot be exported.
 
 6. [Optional] Splice data: In the folder where the search results are exported, you can run the code `WebOfScienceSplice.go` or the packaged program to merge the output data into a single text file.
+
+## Headless mode (command-line arguments)
+
+Instead of the interactive prompts, you can run the export directly by passing the QID and the export quantity as command-line arguments:
+
+```powershell
+./WebOfScienceResultsExport.exe -QID <QID> -N <quantity>
+```
+
+For example:
+
+```powershell
+./WebOfScienceResultsExport.exe -QID 104f891b-a88b-4f4a-bb8d-da4112e85882-c5b07797 -N 500
+```
+
+## Other optional parameters
+
+These parameters are optional and can be combined with either interactive or headless mode:
+
+| Parameter | Description | Default |
+| --- | --- | --- |
+| `-MAX_ROUTINES <number>` | Maximum number of concurrent export requests (integer) | 2 |

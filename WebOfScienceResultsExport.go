@@ -9,15 +9,17 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"flag"
 	"os/exec"
 	"regexp"
 	"runtime"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-func SendRequestWOS(parentQid string, start int, end int, sid string) string {
+func SendRequestWOS(parentQid string, start int, end int, sid string) (string, bool) {
 	url := "https://www.webofscience.com/api/wosnx/indic/export/saveToFile"
 	payload := map[string]interface{}{
 		"parentQid":            parentQid,
@@ -39,10 +41,10 @@ func SendRequestWOS(parentQid string, start int, end int, sid string) string {
 	jsonPayload, _ := json.Marshal(payload)
 
 	req, _ := http.NewRequest("POST", url, bytes.NewBuffer(jsonPayload))
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; rv:109.0) Gecko/20100101 Firefox/119.0")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0")
 	req.Header.Set("Accept", "application/json, text/plain, */*")
-	req.Header.Set("Accept-Language", "zh-TW,en-US;q=0.7,en;q=0.3")
-	req.Header.Set("Accept-Encoding", "")
+//	req.Header.Set("Accept-Language", "zh-TW,en-US;q=0.7,en;q=0.3")
+//	req.Header.Set("Accept-Encoding", "")
 	req.Header.Set("X-1P-WOS-SID", sid)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", "https://www.webofscience.com")
@@ -52,6 +54,7 @@ func SendRequestWOS(parentQid string, start int, end int, sid string) string {
 	req.Header.Set("Sec-Fetch-Dest", "empty")
 	req.Header.Set("Sec-Fetch-Mode", "cors")
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("Sec-GPC", "1")
 	req.Header.Set("TE", "trailers")
 
 	client := &http.Client{
@@ -61,7 +64,7 @@ func SendRequestWOS(parentQid string, start int, end int, sid string) string {
 	resp, err := client.Do(req)
 	if err != nil {
 		fmt.Println("Request error:", err)
-		return ""
+		return "", false
 	}
 	defer resp.Body.Close()
 
@@ -74,9 +77,27 @@ func SendRequestWOS(parentQid string, start int, end int, sid string) string {
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		fmt.Println("Error reading response:", err)
-		return ""
+		return "", false
 	}
-	return string(body)
+
+	if resp.StatusCode != http.StatusOK {
+		fmt.Printf("WoS 回應錯誤，狀態碼：%d\n", resp.StatusCode)
+		return "", false
+	}
+
+	var errBody map[string]interface{}
+	if json.Unmarshal(body, &errBody) == nil {
+		msg := string(body)
+		if m, ok := errBody["message"].(string); ok && m != "" {
+			msg = m
+		} else if m, ok := errBody["error"].(string); ok && m != "" {
+			msg = m
+		}
+		fmt.Println("QID 錯誤，WoS 回應：", msg)
+		return "", false
+	}
+
+	return string(body), true
 }
 
 func SaveDataAsFile(data string, start int, end int, parentQid string) {
@@ -162,7 +183,115 @@ func GetSID() string {
 	}
 }
 
+// runExport 執行一次完整的匯出工作（依需要分批、並發下載），回傳是否至少有一批成功。
+func runExport(parentQid string, mark int, maxGoroutines int) bool {
+	sid := GetSID()
+
+	var wg sync.WaitGroup
+	var successCount int32
+	guard := make(chan struct{}, maxGoroutines)
+
+	if mark < 1000 {
+		wg.Add(1)
+		guard <- struct{}{}
+		go func() {
+			defer wg.Done()
+			data, ok := SendRequestWOS(parentQid, 1, mark, sid)
+			if ok {
+				SaveDataAsFile(data, 1, mark, parentQid)
+				atomic.AddInt32(&successCount, 1)
+			}
+			<-guard
+		}()
+	} else {
+		start := 1
+		for start <= mark {
+			end := start + 999
+			if end > mark {
+				end = mark
+			}
+			wg.Add(1)
+			guard <- struct{}{}
+			go func(s, e int) {
+				defer wg.Done()
+				filePath := fmt.Sprintf("%s/%06d_%06d.txt", parentQid, s, e)
+				if fileExists(filePath) && fileSize(filePath) > 2000 {
+					fmt.Println("Skipping file:", filePath)
+					atomic.AddInt32(&successCount, 1)
+					<-guard
+					return
+				}
+				data, ok := SendRequestWOS(parentQid, s, e, sid)
+				if ok {
+					SaveDataAsFile(data, s, e, parentQid)
+					atomic.AddInt32(&successCount, 1)
+				}
+				<-guard
+			}(start, end)
+			start = end + 1
+		}
+	}
+
+	wg.Wait()
+	return successCount > 0
+}
+
+// validateHeadlessArgs 檢查 headless 模式（-QID / -n）的參數是否完整合法，回傳所有錯誤訊息。
+func validateHeadlessArgs(qidProvided, nProvided bool, qid string, n int) []string {
+	var errs []string
+	if !qidProvided || qid == "" {
+		errs = append(errs, "缺少或空白的 -QID 參數")
+	}
+	if !nProvided || n <= 0 {
+		errs = append(errs, "缺少或不合法的 -n 參數（必須為正整數）")
+	}
+	return errs
+}
+
 func main() {
+	// 支援透過環境變數 `MAX_GOROUTINES` 或命令列參數 `-max-goroutines` 設定並發數
+	defaultMax := 2
+	if env := os.Getenv("MAX_GOROUTINES"); env != "" {
+		if n, err := strconv.Atoi(env); err == nil && n > 0 {
+			defaultMax = n
+		}
+	}
+	// 標準參數為 -MAX_ROUTINES；-max_routines 為別名，皆為可選參數。
+	maxG := flag.Int("MAX_ROUTINES", defaultMax, "maximum concurrent goroutines for requests")
+	flag.IntVar(maxG, "max_routines", defaultMax, "alias for -MAX_ROUTINES")
+
+	// 標準參數為 -QID、-N；-qid、-n 為相容用的別名。
+	qidFlag := flag.String("QID", "", "Web of Science parent QID (headless mode)")
+	flag.StringVar(qidFlag, "qid", "", "alias for -QID")
+	nFlag := flag.Int("N", 0, "Export quantity (headless mode)")
+	flag.IntVar(nFlag, "n", 0, "alias for -N")
+	flag.Parse()
+
+	// 判斷使用者是否「有帶」-QID/-qid 或 -N/-n（區分沒給 vs 給了預設值）
+	qidProvided, nProvided := false, false
+	flag.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "QID", "qid":
+			qidProvided = true
+		case "N", "n":
+			nProvided = true
+		}
+	})
+
+	if qidProvided || nProvided {
+		if errs := validateHeadlessArgs(qidProvided, nProvided, *qidFlag, *nFlag); len(errs) > 0 {
+			for _, e := range errs {
+				fmt.Fprintln(os.Stderr, "錯誤：", e)
+			}
+			fmt.Fprintln(os.Stderr, "用法： ./WebOfScienceResultsExport.exe -QID <QID> -N <數量>")
+			os.Exit(1)
+		}
+		if !runExport(*qidFlag, *nFlag, *maxG) {
+			os.Exit(1)
+		}
+		return
+	}
+
 	scanner := bufio.NewScanner(os.Stdin)
 	for {
 		clearScreen()
@@ -176,47 +305,7 @@ func main() {
 		fmt.Print("Export quantity: ")
 		fmt.Scanln(&mark)
 
-		sid := GetSID()
-
-		var wg sync.WaitGroup
-		maxGoroutines := 6
-		guard := make(chan struct{}, maxGoroutines)
-
-		if mark < 1000 {
-			wg.Add(1)
-			guard <- struct{}{}
-			go func() {
-				defer wg.Done()
-				data := SendRequestWOS(parentQid, 1, mark, sid)
-				SaveDataAsFile(data, 1, mark, parentQid)
-				<-guard
-			}()
-		} else {
-			start := 1
-			for start <= mark {
-				end := start + 999
-				if end > mark {
-					end = mark
-				}
-				wg.Add(1)
-				guard <- struct{}{}
-				go func(s, e int) {
-					defer wg.Done()
-					filePath := fmt.Sprintf("%s/%06d_%06d.txt", parentQid, s, e)
-					if fileExists(filePath) && fileSize(filePath) > 2000 {
-						fmt.Println("Skipping file:", filePath)
-						<-guard
-						return
-					}
-					data := SendRequestWOS(parentQid, s, e, sid)
-					SaveDataAsFile(data, s, e, parentQid)
-					<-guard
-				}(start, end)
-				start = end + 1
-			}
-		}
-
-		wg.Wait()
+		runExport(parentQid, mark, *maxG)
 
 		for {
 			fmt.Println("Press Enter to restart or type 'exit' to quit.")

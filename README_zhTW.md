@@ -6,9 +6,9 @@
 ## 需求
 
 1. 可以合法使用 Web of Science 的網路環境。
-2. 本代碼（需要 Go 語言環境）或是封裝後的程式檔（無須特別環境建置）。
+2. 封裝後的程式檔（無須特別環境建置）或是本代碼（需要 Go 語言環境）。
 
-## 使用說明
+## 互動模式
 
 1. 於 Web of Science 搜尋頁面完成搜尋。
 2. 執行代碼 `WebOfScienceResultsExport.go` 或封裝後的程式。
@@ -22,3 +22,25 @@
 	> 註：受限於 Web of Science 網頁本身限制，匯出大於 100,000 筆資料時，超過 100,000 之文獻無法匯出。
 
 6. [可選] 合併數據：於搜尋結果匯出之資料夾可執行代碼 `WebOfScienceSplice.go` 或封裝後的程式，可將輸出數據整合成一合併文字文件。
+
+## 純命令列模式（headless）
+
+除了互動式輸入，也可以直接透過命令列參數帶入 QID 與匯出數量，一次執行完成：
+
+```powershell
+./WebOfScienceResultsExport.exe -QID <QID> -N <匯出數量>
+```
+
+例如：
+
+```powershell
+./WebOfScienceResultsExport.exe -QID 104f891b-a88b-4f4a-bb8d-da4112e85882-c5b07797 -N 500
+```
+
+## 其他可選參數
+
+以下參數皆為可選，互動模式與純命令列模式都可以搭配使用：
+
+| 參數 | 說明 | 預設值 |
+| --- | --- | --- |
+| `-MAX_ROUTINES <數量>` | 設定同時進行的匯出請求數量（整數） | 2 |
