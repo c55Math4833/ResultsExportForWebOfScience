@@ -1,7 +1,7 @@
 # Results Export For WebOfScience
-[英文](README.md) | [简体中文](README_zhCN.md)
+[English](README.md) | [简体中文](README_zhCN.md)
 
-使用 Go 語言撰寫的 Web of Science 搜尋結果匯出為純文字文件工具（特別適用於同時有幾千篇要匯出時），可使用 go build 封裝至不同作業環境使用，封裝後則不須另外進行 Go 語言環境建置。
+使用 Go 語言撰寫的 Web of Science 搜尋結果匯出工具，支援匯出為純文字（Plain Text）、BibTeX、EndNote 與 RIS 格式（特別適用於同時有幾千篇要匯出時），可使用 go build 封裝至不同作業環境使用，封裝後則不須另外進行 Go 語言環境建置。
 
 ## 需求
 
@@ -16,25 +16,25 @@
 	> 舉例：當網址為 "www.webofscience.com/wos/woscc/summary/104f891b-a88b-4f4a-bb8d-da4112e85882-c5b07797/relevance/1" 時，QID = 104f891b-a88b-4f4a-bb8d-da4112e85882-c5b07797。
 
 4. 輸入要匯出的文獻總數。
-5. 等候搜尋結果匯出完成即可關閉。
+5. 等候搜尋結果匯出完成；完成後按 Enter 可重新執行，輸入 `exit` 則結束程式。
 	> 註：有時由於網路問題會產生極小之空文件，重新執行即可。
 
 	> 註：受限於 Web of Science 網頁本身限制，匯出大於 100,000 筆資料時，超過 100,000 之文獻無法匯出。
 
-6. [可選] 合併數據：於搜尋結果匯出之資料夾可執行代碼 `WebOfScienceSplice.go` 或封裝後的程式，可將輸出數據整合成一合併文字文件。
+6. [可選] 合併數據（僅支援 `plain_text` / `.txt` 格式）：於搜尋結果匯出之資料夾可執行代碼 `WebOfScienceSplice.go` 或封裝後的程式（`WOSExportSpliceTool.exe`），將輸出數據整合成單一合併文字文件。
 
 ## 純命令列模式（headless）
 
-除了互動式輸入，也可以直接透過命令列參數帶入 QID 與匯出數量，一次執行完成：
+除了互動式輸入，也可以直接透過命令列參數帶入 QID 與匯出數量，一次執行完成（亦支援小寫別名 `-qid`、`-n`）：
 
 ```powershell
-./WebOfScienceResultsExport.exe -QID <QID> -N <匯出數量>
+./WOSResultsExportTool.exe -QID <QID> -N <匯出數量>
 ```
 
 例如：
 
 ```powershell
-./WebOfScienceResultsExport.exe -QID 104f891b-a88b-4f4a-bb8d-da4112e85882-c5b07797 -N 500
+./WOSResultsExportTool.exe -QID 104f891b-a88b-4f4a-bb8d-da4112e85882-c5b07797 -N 500
 ```
 
 ## 其他可選參數
@@ -43,5 +43,5 @@
 
 | 參數 | 說明 | 預設值 |
 | --- | --- | --- |
-| `-MAX_ROUTINES <數量>` | 設定同時進行的匯出請求數量（整數） | 2 |
-| `-FORMAT <格式>` | 設定匯出格式（字串，不分大小寫）。可選：`plain_text`（別名 `txt`）、`bibtex`（別名 `bib`）、`endnote`（別名 `ciw`）、`ris` | `plain_text` |
+| `-MAX_ROUTINES <數量>`（別名 `-max_routines`） | 設定同時進行的匯出請求數量（整數）；亦可透過環境變數 `MAX_GOROUTINES` 設定預設值 | 2 |
+| `-FORMAT <格式>`（別名 `-format`） | 設定匯出格式（字串，不分大小寫）。可選：`plain_text`（別名 `txt`）、`bibtex`（別名 `bib`）、`endnote`（別名 `ciw`）、`ris` | `plain_text` |

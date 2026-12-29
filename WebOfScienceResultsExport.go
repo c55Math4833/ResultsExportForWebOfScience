@@ -275,13 +275,13 @@ func validateHeadlessArgs(qidProvided, nProvided bool, qid string, n int) []stri
 		errs = append(errs, "缺少或空白的 -QID 參數")
 	}
 	if !nProvided || n <= 0 {
-		errs = append(errs, "缺少或不合法的 -n 參數（必須為正整數）")
+		errs = append(errs, "缺少或不合法的 -N 參數（必須為正整數）")
 	}
 	return errs
 }
 
 func main() {
-	// 支援透過環境變數 `MAX_GOROUTINES` 或命令列參數 `-max-goroutines` 設定並發數
+	// 支援透過環境變數 `MAX_GOROUTINES` 或命令列參數 `-MAX_ROUTINES`（別名 `-max_routines`）設定並發數
 	defaultMax := 2
 	if env := os.Getenv("MAX_GOROUTINES"); env != "" {
 		if n, err := strconv.Atoi(env); err == nil && n > 0 {
@@ -325,7 +325,7 @@ func main() {
 			for _, e := range errs {
 				fmt.Fprintln(os.Stderr, "錯誤：", e)
 			}
-			fmt.Fprintln(os.Stderr, "用法： ./WebOfScienceResultsExport.exe -QID <QID> -N <數量>")
+			fmt.Fprintln(os.Stderr, "用法： ./WOSResultsExportTool.exe -QID <QID> -N <數量>")
 			os.Exit(1)
 		}
 		if !runExport(*qidFlag, *nFlag, *maxG, format) {
@@ -338,7 +338,7 @@ func main() {
 	for {
 		clearScreen()
 		var parentQid string
-		fmt.Print("Pleace enter QID：\n")
+		fmt.Print("Please enter QID:\n")
 		fmt.Print("Example: If URL = 'www.webofscience.com/wos/woscc/summary/104f891b-a88b-4f4a-bb8d-da4112e85882-c5b07797/relevance/1'\n")
 		fmt.Print("Then, QID = '104f891b-a88b-4f4a-bb8d-da4112e85882-c5b07797'\n")
 		fmt.Scanln(&parentQid)
