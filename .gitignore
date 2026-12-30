@@ -1,8 +1,8 @@
 /*
 !/.gitignore
+!/.github/
 !/LICENSE
 !/README.md
 !/README_zhCN.md
 !/README_zhTW.md
 !/WebOfScienceResultsExport.go
-!/WebOfScienceSplice.go

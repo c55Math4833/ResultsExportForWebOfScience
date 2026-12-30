@@ -32,31 +32,14 @@ jobs:
         export GOOS=windows
         export GOARCH=amd64
         go build -ldflags "-s -w" -o WOSResultsExportTool.exe WebOfScienceResultsExport.go
-    
-    - name: BuildWOSExportSpliceTool
-      run: |
-        export GOOS=windows
-        export GOARCH=amd64
-        go build -ldflags "-s -w" -o WOSExportSpliceTool.exe WebOfScienceSplice.go
 
     - name: Attest Build Provenance for WOSResultsExportTool
       uses: actions/attest-build-provenance@v1.1.2
       with:
         subject-path: 'WOSResultsExportTool.exe'
 
-    - name: Attest Build Provenance for WOSExportSpliceTool
-      uses: actions/attest-build-provenance@v1.1.2
-      with:
-        subject-path: 'WOSExportSpliceTool.exe'
-
     - name: Upload Build Artifacts
       uses: actions/upload-artifact@v4.3.3
       with:
         name: WOSResultsExportTool
         path: WOSResultsExportTool.exe
-
-    - name: Upload Build Artifacts
-      uses: actions/upload-artifact@v4.3.3
-      with:
-        name: WOSExportSpliceTool
-        path: WOSExportSpliceTool.exe
