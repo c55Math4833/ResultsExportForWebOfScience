@@ -55,7 +55,7 @@ var formatAliases = map[string]string{
 func resolveExportFormat(raw string) (exportFormat, error) {
 	canonical, ok := formatAliases[strings.ToLower(strings.TrimSpace(raw))]
 	if !ok {
-		return exportFormat{}, fmt.Errorf("不合法的 -FORMAT 參數：%s（可用選項：plain_text/txt, bibtex/bib, endnote/ciw, ris）", raw)
+		return exportFormat{}, fmt.Errorf("invalid -FORMAT value: %s (allowed: plain_text/txt, bibtex/bib, endnote/ciw, ris)", raw)
 	}
 	return exportFormats[canonical], nil
 }
@@ -199,17 +199,17 @@ func SendRequestWOS(parentQid string, start int, end int, sid string, format exp
 				backoff = minDuration(backoff*2, 30*time.Second)
 				continue
 			}
-			fmt.Printf("[%06d_%06d] WoS 回應錯誤，狀態碼：%d（已重試 %d 次）\n", start, end, statusCode, maxRequestRetry)
+			fmt.Printf("[%06d_%06d] WoS error, HTTP status: %d (after %d attempts)\n", start, end, statusCode, maxRequestRetry)
 			return "", false
 		}
 
 		if statusCode != 200 {
-			fmt.Printf("[%06d_%06d] WoS 回應錯誤，狀態碼：%d\n", start, end, statusCode)
+			fmt.Printf("[%06d_%06d] WoS error, HTTP status: %d\n", start, end, statusCode)
 			return "", false
 		}
 
 		if msg, isErr := extractJSONErrorMessage(body); isErr {
-			fmt.Printf("[%06d_%06d] QID 錯誤，WoS 回應：%s\n", start, end, msg)
+			fmt.Printf("[%06d_%06d] Invalid QID, WoS response: %s\n", start, end, msg)
 			return "", false
 		}
 
@@ -286,12 +286,12 @@ func extractSIDFromReferrer(referrer string) string {
 func GetSID() (string, error) {
 	redirectedURL, err := httpGetRedirectURL("http://www.webofknowledge.com/", 30*time.Second)
 	if err != nil {
-		return "", fmt.Errorf("無法連線至 Web of Science 取得 SID：%w", err)
+		return "", fmt.Errorf("failed to connect to Web of Science to obtain SID: %w", err)
 	}
 
 	parsedURL, err := url.Parse(redirectedURL)
 	if err != nil {
-		return "", fmt.Errorf("解析重新導向網址失敗：%w", err)
+		return "", fmt.Errorf("failed to parse redirected URL: %w", err)
 	}
 	queryParams := parsedURL.Query()
 
@@ -303,7 +303,7 @@ func GetSID() (string, error) {
 		fmt.Println("SID from query params:", sid[0])
 		return sid[0], nil
 	}
-	return "", fmt.Errorf("無法從 Web of Science 回應中取得 SID，請確認網路環境是否具備 WoS 存取權限")
+	return "", fmt.Errorf("failed to obtain SID from Web of Science; please check your network access to WoS")
 }
 
 func fixNullPTLine(line string) string {
@@ -420,7 +420,7 @@ func processBatchFile(filePath string, ext string, isFirst bool, isLast bool) ([
 func mergeBatchFiles(dir string, ext string) (string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return "", fmt.Errorf("讀取資料夾失敗：%w", err)
+		return "", fmt.Errorf("failed to read directory: %w", err)
 	}
 
 	var matched []string
@@ -435,7 +435,7 @@ func mergeBatchFiles(dir string, ext string) (string, error) {
 	}
 
 	if len(matched) == 0 {
-		return "", fmt.Errorf("在 %s 中找不到任何符合格式的 .%s 批次檔案", dir, ext)
+		return "", fmt.Errorf("no matching .%s batch files found in %s", ext, dir)
 	}
 
 	sort.Strings(matched)
@@ -446,7 +446,7 @@ func mergeBatchFiles(dir string, ext string) (string, error) {
 
 	outFile, err := os.Create(outputPath)
 	if err != nil {
-		return "", fmt.Errorf("建立合併檔案失敗：%w", err)
+		return "", fmt.Errorf("failed to create merged file: %w", err)
 	}
 	defer outFile.Close()
 
@@ -455,7 +455,7 @@ func mergeBatchFiles(dir string, ext string) (string, error) {
 		filePath := filepath.Join(dir, name)
 		lines, err := processBatchFile(filePath, ext, i == 0, i == len(matched)-1)
 		if err != nil {
-			return "", fmt.Errorf("處理檔案 %s 失敗：%w", filePath, err)
+			return "", fmt.Errorf("failed to process file %s: %w", filePath, err)
 		}
 		for _, line := range lines {
 			if _, err := writer.WriteString(line + "\n"); err != nil {
@@ -496,16 +496,16 @@ func detectMergeExt(dir string) ([]string, error) {
 // runExport 執行一次完整的匯出工作（依需要分批、並發下載；超過 1,000 筆全部成功後自動合併），回傳是否全部成功。
 func runExport(parentQid string, mark int, maxGoroutines int, format exportFormat) bool {
 	if mark <= 0 {
-		fmt.Fprintln(os.Stderr, "錯誤：匯出數量必須為正整數")
+		fmt.Fprintln(os.Stderr, "Error: export quantity must be a positive integer")
 		return false
 	}
 	if mark > 100000 {
-		fmt.Println("警告：受限於 Web of Science 網頁限制，超過 100,000 筆之文獻可能無法匯出。")
+		fmt.Println("Warning: Due to Web of Science limitations, records beyond 100,000 cannot be exported.")
 	}
 
 	sid, err := GetSID()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "錯誤：", err)
+		fmt.Fprintln(os.Stderr, "Error:", err)
 		return false
 	}
 
@@ -563,25 +563,25 @@ func runExport(parentQid string, mark int, maxGoroutines int, format exportForma
 		sort.Slice(failedBatches, func(i, j int) bool {
 			return failedBatches[i].start < failedBatches[j].start
 		})
-		fmt.Printf("\n匯出完成，但有 %d/%d 批失敗：\n", len(failedBatches), totalBatches)
+		fmt.Printf("\nExport finished with %d/%d failed batch(es):\n", len(failedBatches), totalBatches)
 		for _, b := range failedBatches {
 			fmt.Printf("  - %06d_%06d\n", b.start, b.end)
 		}
-		fmt.Println("請重新執行相同參數以續傳失敗批次（已完成的批次會自動跳過）。")
+		fmt.Println("Please rerun with the same arguments to resume failed batches (completed batches will be skipped automatically).")
 		return false
 	}
 
-	fmt.Printf("\n全部 %d 批匯出完成！\n", totalBatches)
+	fmt.Printf("\nAll %d batch(es) exported successfully!\n", totalBatches)
 
 	// 超過 1,000 筆（多批次）於全部擷取完成後自動合併為單一檔案
 	if mark > defaultBatchSize {
 		dirPath := filepath.Join(".", parentQid)
 		mergedPath, err := mergeBatchFiles(dirPath, format.ext)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "自動合併失敗：%v\n", err)
+			fmt.Fprintf(os.Stderr, "Auto-merge failed: %v\n", err)
 			return false
 		}
-		fmt.Printf("已自動合併全部 %d 批數據至：%s\n", totalBatches, mergedPath)
+		fmt.Printf("Merged all %d batches into: %s\n", totalBatches, mergedPath)
 	}
 
 	return true
@@ -591,10 +591,10 @@ func runExport(parentQid string, mark int, maxGoroutines int, format exportForma
 func validateHeadlessArgs(qidProvided, nProvided bool, qid string, n int) []string {
 	var errs []string
 	if !qidProvided || strings.TrimSpace(qid) == "" {
-		errs = append(errs, "缺少或空白的 -QID 參數")
+		errs = append(errs, "missing or empty -QID argument")
 	}
 	if !nProvided || n <= 0 {
-		errs = append(errs, "缺少或不合法的 -N 參數（必須為正整數）")
+		errs = append(errs, "missing or invalid -N argument (must be a positive integer)")
 	}
 	return errs
 }
@@ -627,7 +627,7 @@ func main() {
 	flag.Parse()
 
 	if *maxG <= 0 {
-		fmt.Fprintln(os.Stderr, "錯誤：-MAX_ROUTINES 必須為正整數")
+		fmt.Fprintln(os.Stderr, "Error: -MAX_ROUTINES must be a positive integer")
 		os.Exit(1)
 	}
 
@@ -646,7 +646,7 @@ func main() {
 
 	format, err := resolveExportFormat(*formatFlag)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "錯誤：", err)
+		fmt.Fprintln(os.Stderr, "Error:", err)
 		os.Exit(1)
 	}
 
@@ -656,28 +656,28 @@ func main() {
 		if formatProvided {
 			mergedPath, err := mergeBatchFiles(dir, format.ext)
 			if err != nil {
-				fmt.Fprintln(os.Stderr, "錯誤：", err)
+				fmt.Fprintln(os.Stderr, "Error:", err)
 				os.Exit(1)
 			}
-			fmt.Println("合併完成：", mergedPath)
+			fmt.Println("Merge complete:", mergedPath)
 			return
 		}
 		exts, err := detectMergeExt(dir)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "錯誤：", err)
+			fmt.Fprintln(os.Stderr, "Error:", err)
 			os.Exit(1)
 		}
 		if len(exts) == 0 {
-			fmt.Fprintf(os.Stderr, "錯誤：在 %s 中找不到任何可合併的批次檔案\n", dir)
+			fmt.Fprintf(os.Stderr, "Error: no mergeable batch files found in %s\n", dir)
 			os.Exit(1)
 		}
 		for _, ext := range exts {
 			mergedPath, err := mergeBatchFiles(dir, ext)
 			if err != nil {
-				fmt.Fprintln(os.Stderr, "錯誤：", err)
+				fmt.Fprintln(os.Stderr, "Error:", err)
 				os.Exit(1)
 			}
-			fmt.Println("合併完成：", mergedPath)
+			fmt.Println("Merge complete:", mergedPath)
 		}
 		return
 	}
@@ -686,9 +686,9 @@ func main() {
 		extractedQID := extractQID(*qidFlag)
 		if errs := validateHeadlessArgs(qidProvided, nProvided, extractedQID, *nFlag); len(errs) > 0 {
 			for _, e := range errs {
-				fmt.Fprintln(os.Stderr, "錯誤：", e)
+				fmt.Fprintln(os.Stderr, "Error:", e)
 			}
-			fmt.Fprintln(os.Stderr, "用法： ./WOSResultsExportTool.exe -QID <QID或網址> -N <數量>")
+			fmt.Fprintln(os.Stderr, "Usage: ./WOSResultsExportTool.exe -QID <QID_or_URL> -N <quantity>")
 			os.Exit(1)
 		}
 		if !runExport(extractedQID, *nFlag, *maxG, format) {
@@ -708,7 +708,7 @@ func main() {
 		}
 		parentQid := extractQID(scanner.Text())
 		if parentQid == "" {
-			fmt.Println("QID 不能為空白，請按 Enter 重試。")
+			fmt.Println("QID cannot be empty. Press Enter to retry.")
 			scanner.Scan()
 			continue
 		}
@@ -719,7 +719,7 @@ func main() {
 		}
 		mark, err := strconv.Atoi(strings.TrimSpace(scanner.Text()))
 		if err != nil || mark <= 0 {
-			fmt.Println("匯出數量必須為正整數，請按 Enter 重試。")
+			fmt.Println("Export quantity must be a positive integer. Press Enter to retry.")
 			scanner.Scan()
 			continue
 		}
