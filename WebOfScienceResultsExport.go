@@ -2,17 +2,12 @@ package main
 
 import (
 	"bufio"
-	"bytes"
-	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -56,22 +51,6 @@ var formatAliases = map[string]string{
 	"ris": "ris",
 }
 
-var (
-	sidReferrerRe = regexp.MustCompile(`SID=([^&]+)`)
-	qidURLRe      = regexp.MustCompile(`/summary/([^/?#(]+)`)
-	nullPTLineRe  = regexp.MustCompile(`^null.*(PT [A-Z]+)$`)
-	batchFileRe   = regexp.MustCompile(`^(\d{6})_(\d{6})\.(txt|bib|ciw|ris)$`)
-
-	sharedHTTPClient = &http.Client{
-		Timeout: 60 * time.Second,
-		Transport: &http.Transport{
-			MaxIdleConns:        100,
-			MaxIdleConnsPerHost: 20,
-			IdleConnTimeout:     90 * time.Second,
-		},
-	}
-)
-
 // resolveExportFormat 把使用者輸入的 -FORMAT 值（含別名、不分大小寫）轉成對應的 exportFormat。
 func resolveExportFormat(raw string) (exportFormat, error) {
 	canonical, ok := formatAliases[strings.ToLower(strings.TrimSpace(raw))]
@@ -85,8 +64,12 @@ func resolveExportFormat(raw string) (exportFormat, error) {
 func extractQID(input string) string {
 	trimmed := strings.TrimSpace(input)
 	trimmed = strings.Trim(trimmed, `"'`)
-	if m := qidURLRe.FindStringSubmatch(trimmed); len(m) == 2 {
-		return strings.TrimSpace(m[1])
+	if idx := strings.Index(trimmed, "/summary/"); idx >= 0 {
+		rest := trimmed[idx+len("/summary/"):]
+		if end := strings.IndexAny(rest, "/?#("); end >= 0 {
+			rest = rest[:end]
+		}
+		return strings.TrimSpace(rest)
 	}
 	return trimmed
 }
@@ -109,62 +92,95 @@ func buildBatches(total int, batchSize int) []batchRange {
 
 func isRetryableStatus(statusCode int) bool {
 	switch statusCode {
-	case http.StatusTooManyRequests,
-		http.StatusBadGateway,
-		http.StatusServiceUnavailable,
-		http.StatusGatewayTimeout:
+	case 429, 502, 503, 504:
 		return true
 	default:
 		return false
 	}
 }
 
-func SendRequestWOS(parentQid string, start int, end int, sid string, format exportFormat) (string, bool) {
-	payload := map[string]interface{}{
-		"parentQid":         parentQid,
-		"sortBy":            "relevance",
-		"displayTimesCited": "true",
-		"displayCitedRefs":  "true",
-		"product":           "UA",
-		"colName":           "WOS",
-		"displayUsageInfo":  "true",
-		"fileOpt":           format.fileOpt,
-		"action":            format.action,
-		"markFrom":          strconv.Itoa(start),
-		"markTo":            strconv.Itoa(end),
-		"view":              "summary",
-		"isRefQuery":        "false",
-		"locale":            "en_US",
-		"fieldList":         []string{"AUTHORS", "TITLE", "SOURCE", "CONFERENCE_INFO", "CITTIMES", "ACCESSION_NUM", "AUTHORSIDENTIFIERS", "ISSN", "PMID", "ABSTRACT", "ADDRS", "AFFILIATIONS", "DOCTYPE", "KEYWORDS", "JCR_CATEGORY", "SUBJECT_CATEGORY", "WOS_EDITIONS", "CITREF", "CITREFC", "USAGEIND", "HOT_PAPER", "HIGHLY_CITED", "FUNDING", "PUBINFO", "OPEN_ACCESS", "PAGEC", "SABBR", "IDS", "LANG"},
-	}
-	jsonPayload, err := json.Marshal(payload)
-	if err != nil {
-		fmt.Printf("[%06d_%06d] JSON marshal error: %v\n", start, end, err)
+func buildWOSPayload(parentQid string, start int, end int, format exportFormat) []byte {
+	return []byte(fmt.Sprintf(
+		`{"parentQid":%s,"sortBy":"relevance","displayTimesCited":"true","displayCitedRefs":"true","product":"UA","colName":"WOS","displayUsageInfo":"true","fileOpt":%s,"action":%s,"markFrom":"%d","markTo":"%d","view":"summary","isRefQuery":"false","locale":"en_US","fieldList":["AUTHORS","TITLE","SOURCE","CONFERENCE_INFO","CITTIMES","ACCESSION_NUM","AUTHORSIDENTIFIERS","ISSN","PMID","ABSTRACT","ADDRS","AFFILIATIONS","DOCTYPE","KEYWORDS","JCR_CATEGORY","SUBJECT_CATEGORY","WOS_EDITIONS","CITREF","CITREFC","USAGEIND","HOT_PAPER","HIGHLY_CITED","FUNDING","PUBINFO","OPEN_ACCESS","PAGEC","SABBR","IDS","LANG"]}`,
+		strconv.Quote(parentQid),
+		strconv.Quote(format.fileOpt),
+		strconv.Quote(format.action),
+		start,
+		end,
+	))
+}
+
+func extractJSONStringField(jsonStr string, key string) (string, bool) {
+	needle := `"` + key + `"`
+	idx := strings.Index(jsonStr, needle)
+	if idx < 0 {
 		return "", false
+	}
+	rest := strings.TrimSpace(jsonStr[idx+len(needle):])
+	if !strings.HasPrefix(rest, ":") {
+		return "", false
+	}
+	rest = strings.TrimSpace(rest[1:])
+	if !strings.HasPrefix(rest, `"`) {
+		return "", false
+	}
+	rest = rest[1:]
+	var b strings.Builder
+	escaped := false
+	for i := 0; i < len(rest); i++ {
+		ch := rest[i]
+		if escaped {
+			b.WriteByte(ch)
+			escaped = false
+			continue
+		}
+		if ch == '\\' {
+			escaped = true
+			continue
+		}
+		if ch == '"' {
+			return b.String(), true
+		}
+		b.WriteByte(ch)
+	}
+	return "", false
+}
+
+func extractJSONErrorMessage(body []byte) (string, bool) {
+	trimmed := strings.TrimSpace(string(body))
+	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return "", false
+	}
+	if m, ok := extractJSONStringField(trimmed, "message"); ok && m != "" {
+		return m, true
+	}
+	if m, ok := extractJSONStringField(trimmed, "error"); ok && m != "" {
+		return m, true
+	}
+	return trimmed, true
+}
+
+func SendRequestWOS(parentQid string, start int, end int, sid string, format exportFormat) (string, bool) {
+	jsonPayload := buildWOSPayload(parentQid, start, end, format)
+	headers := map[string]string{
+		"User-Agent":     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0",
+		"Accept":         "application/json, text/plain, */*",
+		"X-1P-WOS-SID":   sid,
+		"Content-Type":   "application/json",
+		"Origin":         "https://www.webofscience.com",
+		"DNT":            "1",
+		"Connection":     "keep-alive",
+		"Referer":        "https://www.webofscience.com/wos/woscc/summary/" + parentQid + "/relevance/1(overlay:export/exp)",
+		"Sec-Fetch-Dest": "empty",
+		"Sec-Fetch-Mode": "cors",
+		"Sec-Fetch-Site": "same-origin",
+		"Sec-GPC":        "1",
+		"TE":             "trailers",
 	}
 
 	backoff := 2 * time.Second
 	for attempt := 1; attempt <= maxRequestRetry; attempt++ {
-		req, err := http.NewRequest("POST", format.url, bytes.NewBuffer(jsonPayload))
-		if err != nil {
-			fmt.Printf("[%06d_%06d] Request build error: %v\n", start, end, err)
-			return "", false
-		}
-		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0")
-		req.Header.Set("Accept", "application/json, text/plain, */*")
-		req.Header.Set("X-1P-WOS-SID", sid)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Origin", "https://www.webofscience.com")
-		req.Header.Set("DNT", "1")
-		req.Header.Set("Connection", "keep-alive")
-		req.Header.Set("Referer", "https://www.webofscience.com/wos/woscc/summary/"+parentQid+"/relevance/1(overlay:export/exp)")
-		req.Header.Set("Sec-Fetch-Dest", "empty")
-		req.Header.Set("Sec-Fetch-Mode", "cors")
-		req.Header.Set("Sec-Fetch-Site", "same-origin")
-		req.Header.Set("Sec-GPC", "1")
-		req.Header.Set("TE", "trailers")
-
-		resp, err := sharedHTTPClient.Do(req)
+		statusCode, body, err := httpPostJSON(format.url, headers, jsonPayload, 60*time.Second)
 		if err != nil {
 			if attempt < maxRequestRetry {
 				fmt.Printf("[%06d_%06d] Request error (%v), retrying (%d/%d) in %v...\n", start, end, err, attempt, maxRequestRetry-1, backoff)
@@ -176,44 +192,23 @@ func SendRequestWOS(parentQid string, start int, end int, sid string, format exp
 			return "", false
 		}
 
-		body, readErr := io.ReadAll(resp.Body)
-		resp.Body.Close()
-
-		if isRetryableStatus(resp.StatusCode) {
+		if isRetryableStatus(statusCode) {
 			if attempt < maxRequestRetry {
-				fmt.Printf("[%06d_%06d] Received HTTP %d, retrying (%d/%d) in %v...\n", start, end, resp.StatusCode, attempt, maxRequestRetry-1, backoff)
+				fmt.Printf("[%06d_%06d] Received HTTP %d, retrying (%d/%d) in %v...\n", start, end, statusCode, attempt, maxRequestRetry-1, backoff)
 				time.Sleep(backoff)
 				backoff = minDuration(backoff*2, 30*time.Second)
 				continue
 			}
-			fmt.Printf("[%06d_%06d] WoS 回應錯誤，狀態碼：%d（已重試 %d 次）\n", start, end, resp.StatusCode, maxRequestRetry)
+			fmt.Printf("[%06d_%06d] WoS 回應錯誤，狀態碼：%d（已重試 %d 次）\n", start, end, statusCode, maxRequestRetry)
 			return "", false
 		}
 
-		if readErr != nil {
-			if attempt < maxRequestRetry {
-				fmt.Printf("[%06d_%06d] Error reading response (%v), retrying (%d/%d) in %v...\n", start, end, readErr, attempt, maxRequestRetry-1, backoff)
-				time.Sleep(backoff)
-				backoff = minDuration(backoff*2, 30*time.Second)
-				continue
-			}
-			fmt.Printf("[%06d_%06d] Error reading response: %v\n", start, end, readErr)
+		if statusCode != 200 {
+			fmt.Printf("[%06d_%06d] WoS 回應錯誤，狀態碼：%d\n", start, end, statusCode)
 			return "", false
 		}
 
-		if resp.StatusCode != http.StatusOK {
-			fmt.Printf("[%06d_%06d] WoS 回應錯誤，狀態碼：%d\n", start, end, resp.StatusCode)
-			return "", false
-		}
-
-		var errBody map[string]interface{}
-		if json.Unmarshal(body, &errBody) == nil {
-			msg := string(body)
-			if m, ok := errBody["message"].(string); ok && m != "" {
-				msg = m
-			} else if m, ok := errBody["error"].(string); ok && m != "" {
-				msg = m
-			}
+		if msg, isErr := extractJSONErrorMessage(body); isErr {
 			fmt.Printf("[%06d_%06d] QID 錯誤，WoS 回應：%s\n", start, end, msg)
 			return "", false
 		}
@@ -276,31 +271,86 @@ func isValidExistingFile(filePath string, ext string) bool {
 	return true
 }
 
+func extractSIDFromReferrer(referrer string) string {
+	idx := strings.Index(referrer, "SID=")
+	if idx < 0 {
+		return ""
+	}
+	rest := referrer[idx+4:]
+	if end := strings.IndexByte(rest, '&'); end >= 0 {
+		rest = rest[:end]
+	}
+	return rest
+}
+
 func GetSID() (string, error) {
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get("http://www.webofknowledge.com/")
+	redirectedURL, err := httpGetRedirectURL("http://www.webofknowledge.com/", 30*time.Second)
 	if err != nil {
 		return "", fmt.Errorf("無法連線至 Web of Science 取得 SID：%w", err)
 	}
-	defer resp.Body.Close()
 
-	redirectedURL := resp.Request.URL.String()
 	parsedURL, err := url.Parse(redirectedURL)
 	if err != nil {
 		return "", fmt.Errorf("解析重新導向網址失敗：%w", err)
 	}
 	queryParams := parsedURL.Query()
 
-	referrer := queryParams.Get("referrer")
-	if match := sidReferrerRe.FindStringSubmatch(referrer); len(match) > 1 {
-		fmt.Println("SID from referrer:", match[1])
-		return match[1], nil
+	if sid := extractSIDFromReferrer(queryParams.Get("referrer")); sid != "" {
+		fmt.Println("SID from referrer:", sid)
+		return sid, nil
 	}
 	if sid, exists := queryParams["SID"]; exists && len(sid) > 0 && sid[0] != "" {
 		fmt.Println("SID from query params:", sid[0])
 		return sid[0], nil
 	}
 	return "", fmt.Errorf("無法從 Web of Science 回應中取得 SID，請確認網路環境是否具備 WoS 存取權限")
+}
+
+func fixNullPTLine(line string) string {
+	if !strings.HasPrefix(line, "null") {
+		return line
+	}
+	idx := strings.LastIndex(line, "PT ")
+	if idx < 0 || idx+3 >= len(line) {
+		return line
+	}
+	suffix := line[idx+3:]
+	for i := 0; i < len(suffix); i++ {
+		if suffix[i] < 'A' || suffix[i] > 'Z' {
+			return line
+		}
+	}
+	return line[idx:]
+}
+
+func isSixDigits(s string) bool {
+	if len(s) != 6 {
+		return false
+	}
+	for i := 0; i < 6; i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseBatchFilename(name string) (startStr, endStr, ext string, ok bool) {
+	if len(name) != 17 || name[6] != '_' || name[13] != '.' {
+		return "", "", "", false
+	}
+	startStr = name[0:6]
+	endStr = name[7:13]
+	ext = name[14:]
+	if !isSixDigits(startStr) || !isSixDigits(endStr) {
+		return "", "", "", false
+	}
+	switch ext {
+	case "txt", "bib", "ciw", "ris":
+		return startStr, endStr, ext, true
+	default:
+		return "", "", "", false
+	}
 }
 
 // processBatchFile 讀取單一批次檔案並依格式清除重複標頭、結尾與 WoS 異常 null 行。
@@ -358,9 +408,7 @@ func processBatchFile(filePath string, ext string, isFirst bool, isLast bool) ([
 			continue
 		}
 		if isFieldTagged {
-			if m := nullPTLineRe.FindStringSubmatch(line); len(m) == 2 {
-				line = m[1]
-			}
+			line = fixNullPTLine(line)
 		}
 		cleaned = append(cleaned, line)
 	}
@@ -381,8 +429,7 @@ func mergeBatchFiles(dir string, ext string) (string, error) {
 			continue
 		}
 		name := entry.Name()
-		m := batchFileRe.FindStringSubmatch(name)
-		if len(m) == 4 && m[3] == ext {
+		if _, _, fileExt, ok := parseBatchFilename(name); ok && fileExt == ext {
 			matched = append(matched, name)
 		}
 	}
@@ -392,9 +439,9 @@ func mergeBatchFiles(dir string, ext string) (string, error) {
 	}
 
 	sort.Strings(matched)
-	firstMatch := batchFileRe.FindStringSubmatch(matched[0])
-	lastMatch := batchFileRe.FindStringSubmatch(matched[len(matched)-1])
-	outputName := fmt.Sprintf("T_%s_%s.%s", firstMatch[1], lastMatch[2], ext)
+	firstStart, _, _, _ := parseBatchFilename(matched[0])
+	_, lastEnd, _, _ := parseBatchFilename(matched[len(matched)-1])
+	outputName := fmt.Sprintf("T_%s_%s.%s", firstStart, lastEnd, ext)
 	outputPath := filepath.Join(dir, outputName)
 
 	outFile, err := os.Create(outputPath)
@@ -434,8 +481,8 @@ func detectMergeExt(dir string) ([]string, error) {
 		if entry.IsDir() {
 			continue
 		}
-		if m := batchFileRe.FindStringSubmatch(entry.Name()); len(m) == 4 {
-			extSet[m[3]] = true
+		if _, _, ext, ok := parseBatchFilename(entry.Name()); ok {
+			extSet[ext] = true
 		}
 	}
 	var exts []string

@@ -11,7 +11,7 @@
 ## 交互模式
 
 1. 于 Web of Science 搜索页面完成搜索。
-2. 运行代码 `WebOfScienceResultsExport.go` 或封装后的 `WOSResultsExportTool.exe`。
+2. 运行 `go run .` 或封装后的 `WOSResultsExportTool.exe`。
 3. 输入 Web of Science 搜索页面之页面 QID，**或直接粘贴完整搜索结果网址**（程序会自动提取 QID）。
 	> 举例：当网址为 `"www.webofscience.com/wos/woscc/summary/104f891b-a88b-4f4a-bb8d-da4112e85882-c5b07797/relevance/1"` 时，QID = `104f891b-a88b-4f4a-bb8d-da4112e85882-c5b07797`。
 

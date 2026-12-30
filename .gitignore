@@ -5,4 +5,7 @@
 !/README.md
 !/README_zhCN.md
 !/README_zhTW.md
+!/go.mod
 !/WebOfScienceResultsExport.go
+!/http_windows.go
+!/http_other.go

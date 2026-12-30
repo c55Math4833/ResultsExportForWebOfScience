@@ -11,7 +11,7 @@ A single-executable Go tool for exporting Web of Science search results (plain t
 ## Interactive mode
 
 1. Complete the search on the Web of Science search page.
-2. Run `WebOfScienceResultsExport.go` or `WOSResultsExportTool.exe`.
+2. Run `go run .` or `WOSResultsExportTool.exe`.
 3. Enter the QID **or directly paste the full Web of Science search result URL** (the QID will be extracted automatically).
     > For example: When the URL is `"www.webofscience.com/wos/woscc/summary/104f891b-a88b-4f4a-bb8d-da4112e85882-c5b07797/relevance/1"`, QID = `104f891b-a88b-4f4a-bb8d-da4112e85882-c5b07797`.
 
